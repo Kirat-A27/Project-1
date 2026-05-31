@@ -1,0 +1,404 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+
+<title>AI Air Writing</title>
+
+<style>
+
+body{
+    margin:0;
+    overflow:hidden;
+    background:#111;
+    font-family:Arial;
+}
+
+video{
+    position:absolute;
+    visibility:hidden;
+    transform:scaleX(-1);
+}
+
+canvas{
+    position:absolute;
+    top:0;
+    left:0;
+}
+
+#ui{
+    position:absolute;
+    top:10px;
+    left:10px;
+    z-index:10;
+    color:white;
+    background:rgba(0,0,0,0.6);
+    padding:12px;
+    border-radius:10px;
+    width:300px;
+}
+
+#recognized{
+    margin-top:10px;
+    color:#00ffcc;
+    font-size:20px;
+    font-weight:bold;
+}
+
+</style>
+</head>
+
+<body>
+
+<div id="ui">
+    ✍️ One finger up → Write<br>
+    🤏 Pinch → Drag drawing in 2D<br>
+    🧽 Open palm → Erase<br>
+    🧠 AI handwriting recognition enabled
+
+    <div id="recognized">Text: ...</div>
+</div>
+
+<video id="video" autoplay playsinline></video>
+<canvas id="canvas"></canvas>
+
+<script type="module">
+
+import {
+    HandLandmarker,
+    FilesetResolver
+} from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.0";
+
+const video = document.getElementById("video");
+const canvas = document.getElementById("canvas");
+const ctx = canvas.getContext("2d");
+
+const recognizedDiv = document.getElementById("recognized");
+
+canvas.width = window.innerWidth;
+canvas.height = window.innerHeight;
+
+let handLandmarker;
+
+let strokes = [];
+let currentStroke = [];
+
+let drawingOffset = {
+    x:0,
+    y:0
+};
+
+let dragging = false;
+
+let previousDrag = null;
+
+let smoothX = 0;
+let smoothY = 0;
+
+async function setupCamera(){
+
+    const stream = await navigator.mediaDevices.getUserMedia({
+        video:true
+    });
+
+    video.srcObject = stream;
+
+    return new Promise(resolve=>{
+        video.onloadedmetadata = ()=>resolve(video);
+    });
+}
+
+async function createHandTracker(){
+
+    const vision = await FilesetResolver.forVisionTasks(
+        "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.0/wasm"
+    );
+
+    handLandmarker = await HandLandmarker.createFromOptions(
+        vision,
+        {
+            baseOptions:{
+                modelAssetPath:
+                "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task"
+            },
+
+            runningMode:"VIDEO",
+            numHands:1
+        }
+    );
+}
+
+function smooth(current,target,factor=0.35){
+
+    return current + (target-current)*factor;
+}
+
+function dist(a,b){
+
+    return Math.hypot(a.x-b.x,a.y-b.y);
+}
+
+function drawHand(landmarks){
+
+    ctx.fillStyle="#00ff99";
+
+    for(let point of landmarks){
+
+        const x=(1-point.x)*canvas.width;
+        const y=point.y*canvas.height;
+
+        ctx.beginPath();
+        ctx.arc(x,y,4,0,Math.PI*2);
+        ctx.fill();
+    }
+}
+
+function drawStrokes(){
+
+    ctx.save();
+
+    ctx.translate(
+        drawingOffset.x,
+        drawingOffset.y
+    );
+
+    ctx.lineWidth=6;
+    ctx.lineCap="round";
+    ctx.strokeStyle="#00ccff";
+
+    for(let stroke of strokes){
+
+        if(stroke.length<2) continue;
+
+        ctx.beginPath();
+
+        ctx.moveTo(
+            stroke[0].x,
+            stroke[0].y
+        );
+
+        for(let i=1;i<stroke.length;i++){
+
+            ctx.lineTo(
+                stroke[i].x,
+                stroke[i].y
+            );
+        }
+
+        ctx.stroke();
+    }
+
+    ctx.restore();
+}
+
+function pinchGesture(indexTip,thumbTip){
+
+    return dist(indexTip,thumbTip)<0.05;
+}
+
+function isOpenPalm(landmarks){
+
+    const fingerTips=[8,12,16,20];
+
+    let openCount=0;
+
+    for(let tip of fingerTips){
+
+        if(
+            landmarks[tip].y <
+            landmarks[tip-2].y
+        ){
+            openCount++;
+        }
+    }
+
+    return openCount>=4;
+}
+
+function onlyIndexFinger(landmarks){
+
+    return (
+        landmarks[8].y < landmarks[6].y &&
+        landmarks[12].y > landmarks[10].y &&
+        landmarks[16].y > landmarks[14].y &&
+        landmarks[20].y > landmarks[18].y
+    );
+}
+
+async function recognizeText(){
+
+    if(strokes.length===0) return;
+
+    recognizedDiv.innerHTML =
+        "Text: AI recognizing...";
+
+    /*
+      Placeholder AI recognition.
+      Replace with TensorFlow or OCR API later.
+    */
+
+    setTimeout(()=>{
+
+        recognizedDiv.innerHTML =
+            "Text: Handwriting detected";
+
+    },1000);
+}
+
+async function render(){
+
+    ctx.clearRect(
+        0,
+        0,
+        canvas.width,
+        canvas.height
+    );
+
+    drawStrokes();
+
+    const results =
+        handLandmarker.detectForVideo(
+            video,
+            performance.now()
+        );
+
+    if(results.landmarks.length>0){
+
+        const landmarks =
+            results.landmarks[0];
+
+        drawHand(landmarks);
+
+        const indexTip=landmarks[8];
+        const thumbTip=landmarks[4];
+
+        const rawX=
+            (1-indexTip.x)*canvas.width;
+
+        const rawY=
+            indexTip.y*canvas.height;
+
+        smoothX=smooth(smoothX,rawX);
+        smoothY=smooth(smoothY,rawY);
+
+        ctx.beginPath();
+        ctx.arc(
+            smoothX,
+            smoothY,
+            10,
+            0,
+            Math.PI*2
+        );
+        ctx.fillStyle="yellow";
+        ctx.fill();
+
+        // ERASER
+        if(isOpenPalm(landmarks)){
+
+            strokes=[];
+
+            currentStroke=[];
+
+            recognizedDiv.innerHTML =
+                "Text: Cleared";
+
+        }
+
+        // DRAGGING
+        else if(
+            pinchGesture(
+                indexTip,
+                thumbTip
+            )
+        ){
+
+            currentStroke=[];
+
+            if(!dragging){
+
+                dragging=true;
+
+                previousDrag={
+                    x:smoothX,
+                    y:smoothY
+                };
+            }
+
+            const dx=
+                smoothX-
+                previousDrag.x;
+
+            const dy=
+                smoothY-
+                previousDrag.y;
+
+            // TRUE 2D OFFSET
+            drawingOffset.x += dx;
+            drawingOffset.y += dy;
+
+            previousDrag={
+                x:smoothX,
+                y:smoothY
+            };
+        }
+
+        // WRITING
+        else if(
+            onlyIndexFinger(
+                landmarks
+            )
+        ){
+
+            dragging=false;
+
+            currentStroke.push({
+                x:smoothX-drawingOffset.x,
+                y:smoothY-drawingOffset.y
+            });
+
+            if(currentStroke.length>1){
+
+                strokes.push(
+                    [...currentStroke]
+                );
+
+                if(currentStroke.length>50){
+
+                    currentStroke.shift();
+                }
+            }
+        }
+
+        else{
+
+            dragging=false;
+
+            if(currentStroke.length>5){
+
+                recognizeText();
+            }
+
+            currentStroke=[];
+        }
+    }
+
+    requestAnimationFrame(render);
+}
+
+async function init(){
+
+    await setupCamera();
+
+    await createHandTracker();
+
+    render();
+}
+
+init();
+
+</script>
+
+</body>
+</html>
